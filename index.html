@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Hyprland JS Player</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/color-thief/2.3.0/color-thief.umd.js"></script>
+    <style>
+        :root {
+            --bg: #11111b; --surface: #1e1e2e; --text: #ffffff;
+            --accent: #cba6f7; --subtext: #a6adc8;
+        }
+
+        body {
+            background-color: var(--bg); color: var(--text);
+            font-family: 'JetBrains Mono', monospace;
+            height: 100vh; margin: 0; overflow: hidden; position: relative;
+            transition: background-color 0.8s ease;
+        }
+
+        .container {
+            display: grid; grid-template-columns: 240px 1fr; gap: 30px;
+            background: var(--surface); padding: 35px; border-radius: 15px;
+            border: 3px solid var(--accent);
+            box-shadow: 0 0 30px rgba(0,0,0,0.5), 0 0 15px var(--accent);
+            width: 650px; position: absolute;
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        /* Rejilla de 9 posiciones */
+        .p-top-left      { top: 20px; left: 20px; transform: none; }
+        .p-top-center    { top: 20px; left: 50%; transform: translateX(-50%); }
+        .p-top-right     { top: 20px; right: 20px; transform: none; }
+        .p-center-left   { top: 50%; left: 20px; transform: translateY(-50%); }
+        .p-center-center { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+        .p-center-right  { top: 50%; right: 20px; transform: translateY(-50%); }
+        .p-bottom-left   { bottom: 20px; left: 20px; transform: none; }
+        .p-bottom-center { bottom: 20px; left: 50%; transform: translateX(-50%); }
+        .p-bottom-right  { bottom: 20px; right: 20px; transform: none; }
+
+        .cover-art { width: 240px; height: 240px; border-radius: 12px; object-fit: cover; }
+        .details { display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+        h1 { margin: 0; font-size: 1.5rem; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        h2 { margin: 5px 0 25px 0; font-size: 1.1rem; color: var(--subtext); }
+        .progress-container { width: 100%; height: 8px; background: rgba(255,255,255,0.1); border-radius: 10px; margin-bottom: 20px; }
+        #progress-bar { height: 100%; width: 0%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+        .controls button {
+            background: rgba(255,255,255,0.05); border: 1px solid var(--accent); color: var(--text);
+            padding: 10px 20px; border-radius: 8px; cursor: pointer; font-family: 'JetBrains Mono'; margin-right: 10px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="player-card" class="container p-center-center">
+    <img id="cover" class="cover-art" src="" crossorigin="anonymous">
+    <div class="details">
+        <h1 id="title">Esperando...</h1>
+        <h2 id="artist">Cargando...</h2>
+        <div class="progress-container"><div id="progress-bar"></div></div>
+        <div class="controls">
+            <button onclick="cmd('previous')">PREV</button>
+            <button onclick="cmd('play-pause')">PLAY</button>
+            <button onclick="cmd('next')">NEXT</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    const colorThief = new ColorThief();
+    const img = document.getElementById('cover');
+    const card = document.getElementById('player-card');
+    let ultimaArt = "";
+    let gridX = 0, gridY = 0;
+
+    const fallbacks = {
+        'spotify': 'https://upload.wikimedia.org/wikipedia/commons/1/19/Spotify_logo_without_text.svg',
+        'firefox': 'https://upload.wikimedia.org/wikipedia/commons/a/a0/Firefox_logo%2C_2019.svg',
+        'default': 'https://upload.wikimedia.org/wikipedia/commons/d/d9/Icon-music.svg'
+    };
+
+    // --- PATRÓN DE COLORES ORIGINAL ---
+    img.addEventListener('load', function() {
+        try {
+            const palette = colorThief.getPalette(img, 5);
+            const root = document.documentElement;
+            const toRGB = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+
+            root.style.setProperty('--bg', toRGB(palette[0]));
+            root.style.setProperty('--surface', toRGB(palette[1]));
+            root.style.setProperty('--accent', toRGB(palette[2]));
+            root.style.setProperty('--subtext', toRGB(palette[3]));
+        } catch (e) { console.error("Error de colores:", e); }
+    });
+
+    // --- NAVEGACIÓN POR REJILLA 3x3 ---
+    window.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.key.startsWith('Arrow')) {
+            e.preventDefault();
+            if (e.key === 'ArrowUp') gridY = Math.max(-1, gridY - 1);
+            if (e.key === 'ArrowDown') gridY = Math.min(1, gridY + 1);
+            if (e.key === 'ArrowLeft') gridX = Math.max(-1, gridX - 1);
+            if (e.key === 'ArrowRight') gridX = Math.min(1, gridX + 1);
+
+            const labelsY = { "-1": "top", "0": "center", "1": "bottom" };
+            const labelsX = { "-1": "left", "0": "center", "1": "right" };
+            card.className = `container p-${labelsY[gridY]}-${labelsX[gridX]}`;
+        }
+    });
+
+    async function updateInfo() {
+        try {
+            const res = await fetch('/info');
+            const data = await res.text();
+            let [player, title, artist, artUrl, pos, len] = data.split('||');
+
+            if (title && title !== "---") {
+                document.getElementById('title').innerText = title;
+                document.getElementById('artist').innerText = artist;
+                
+                let finalArt = artUrl.replace('file://', '');
+                if (!finalArt) {
+                    const key = Object.keys(fallbacks).find(k => player.toLowerCase().includes(k)) || 'default';
+                    finalArt = fallbacks[key];
+                }
+
+                if (finalArt !== ultimaArt) {
+                    ultimaArt = finalArt;
+                    img.src = finalArt;
+                }
+
+                const percent = (parseInt(pos) / parseInt(len)) * 100;
+                document.getElementById('progress-bar').style.width = (percent || 0) + "%";
+            }
+        } catch (e) {}
+    }
+
+    function cmd(c) { fetch(`/control/${c}`); setTimeout(updateInfo, 200); }
+    setInterval(updateInfo, 1000);
+    updateInfo();
+</script>
+</body>
+</html>
