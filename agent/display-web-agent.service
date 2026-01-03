@@ -1,0 +1,15 @@
+[Unit]
+Description=Display Web local agent
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node /home/youruser/path/to/display-web/agent/agent.js
+Restart=on-failure
+Environment=AGENT_PORT=41000
+# Optional: push to server
+# Environment=AGENT_PUSH_URL=https://yourserver.example.com/client/:id/now
+# Environment=AGENT_PUSH_TOKEN=yourtoken
+
+[Install]
+WantedBy=default.target

@@ -56,11 +56,16 @@
     <div class="details">
         <h1 id="title">Esperando...</h1>
         <h2 id="artist">Cargando...</h2>
+        <div id="status" style="color:var(--accent); margin-bottom:10px; font-size:0.95rem;"></div>
         <div class="progress-container"><div id="progress-bar"></div></div>
         <div class="controls">
             <button onclick="cmd('previous')">PREV</button>
             <button onclick="cmd('play-pause')">PLAY</button>
             <button onclick="cmd('next')">NEXT</button>
+        </div>
+        <div style="margin-top:12px; font-size:0.9rem; color:var(--subtext);">
+            <label><input id="share-toggle" type="checkbox"> Compartir ahora en este servidor</label>
+            <div id="client-id" style="margin-top:6px; font-size:0.8rem; color:var(--accent);"></div>
         </div>
     </div>
 </div>
@@ -92,6 +97,20 @@
         } catch (e) { console.error("Error de colores:", e); }
     });
 
+    img.addEventListener('error', function(e) {
+        console.error('Error loading cover image:', e);
+        img.src = fallbacks.default;
+        showStatus('Imagen de carátula no disponible');
+    });
+
+    function showStatus(msg, ms = 3500) {
+        const el = document.getElementById('status');
+        if (!el) return;
+        el.innerText = msg;
+        if (showStatus._timeout) clearTimeout(showStatus._timeout);
+        showStatus._timeout = setTimeout(() => { el.innerText = ''; }, ms);
+    }
+
     // --- NAVEGACIÓN POR REJILLA 3x3 ---
     window.addEventListener('keydown', (e) => {
         if (e.ctrlKey && e.key.startsWith('Arrow')) {
@@ -107,9 +126,63 @@
         }
     });
 
+    // Try local agent first (port 41000) with short timeout
+    async function fetchLocalNow(timeout = 400) {
+        const controller = new AbortController();
+        const id = setTimeout(() => controller.abort(), timeout);
+        try {
+            const r = await fetch('http://localhost:41000/now', { signal: controller.signal });
+            clearTimeout(id);
+            if (!r.ok) throw new Error('no agent');
+            return await r.json();
+        } catch (e) { return null; }
+    }
+
+    async function pushToServer(clientId, meta) {
+        try {
+            const token = localStorage.getItem('share_token');
+            const headers = { 'Content-Type': 'application/json' };
+            if (token) headers['x-share-token'] = token;
+            await fetch(`/client/${encodeURIComponent(clientId)}/now`, { method: 'POST', headers, body: JSON.stringify(meta) });
+        } catch (e) { console.warn('push failed', e); }
+    }
+
     async function updateInfo() {
         try {
+            // prefer local agent
+            const local = await fetchLocalNow();
+            if (local) {
+                document.getElementById('title').innerText = local.title || '—';
+                document.getElementById('artist').innerText = local.artist || '—';
+                if (local.art) img.src = local.art.startsWith('file://') ? '/art?src=' + encodeURIComponent(local.art) : local.art;
+
+                const p = Number(local.pos) || 0; const l = Number(local.len) || 0;
+                let percent = 0; if (l > 0 && Number.isFinite(p) && Number.isFinite(l)) percent = Math.max(0, Math.min(100, (p / l) * 100));
+                document.getElementById('progress-bar').style.width = percent + "%";
+
+                // optionally push to server if sharing enabled
+                const share = localStorage.getItem('share_enable');
+                if (share === '1') {
+                    const clientId = localStorage.getItem('client_id') || (function(){ const id = crypto.getRandomValues(new Uint8Array(6)).join('-'); localStorage.setItem('client_id', id); return id; })();
+                    pushToServer(clientId, { title: local.title, artist: local.artist, art: local.art, pos: local.pos, len: local.len });
+                }
+                return;
+            }
+
+            // fallback to server info
             const res = await fetch('/info');
+            if (!res.ok) {
+                if (res.status === 204) {
+                    document.getElementById('title').innerText = 'Esperando...';
+                    document.getElementById('artist').innerText = '—';
+                    document.getElementById('progress-bar').style.width = '0%';
+                    showStatus('No hay reproducción activa');
+                } else {
+                    showStatus('Error al obtener info (' + res.status + ')');
+                    console.error('info fetch failed', res.status);
+                }
+                return;
+            }
             const data = await res.text();
             let [player, title, artist, artUrl, pos, len] = data.split('||');
 
@@ -117,8 +190,12 @@
                 document.getElementById('title').innerText = title;
                 document.getElementById('artist').innerText = artist;
                 
-                let finalArt = artUrl.replace('file://', '');
-                if (!finalArt) {
+                let finalArt = '';
+                if (artUrl && artUrl.startsWith('file://')) {
+                    finalArt = '/art?src=' + encodeURIComponent(artUrl);
+                } else if (artUrl && (artUrl.startsWith('http://') || artUrl.startsWith('https://'))) {
+                    finalArt = '/art?src=' + encodeURIComponent(artUrl);
+                } else {
                     const key = Object.keys(fallbacks).find(k => player.toLowerCase().includes(k)) || 'default';
                     finalArt = fallbacks[key];
                 }
@@ -128,14 +205,36 @@
                     img.src = finalArt;
                 }
 
-                const percent = (parseInt(pos) / parseInt(len)) * 100;
-                document.getElementById('progress-bar').style.width = (percent || 0) + "%";
+                const p = parseInt(pos, 10) || 0;
+                const l = parseInt(len, 10) || 0;
+                let percent = 0;
+                if (l > 0 && Number.isFinite(p) && Number.isFinite(l)) {
+                    percent = Math.max(0, Math.min(100, (p / l) * 100));
+                }
+                document.getElementById('progress-bar').style.width = percent + "%";
             }
-        } catch (e) {}
+        } catch (e) { console.error('updateInfo error:', e); showStatus('Error de conexión'); }
     }
 
-    function cmd(c) { fetch(`/control/${c}`); setTimeout(updateInfo, 200); }
-    setInterval(updateInfo, 1000);
+    async function cmd(c) { 
+        try {
+            const res = await fetch(`/control/${c}`);
+            if (!res.ok) showStatus('Comando falló (' + res.status + ')');
+        } catch (e) { showStatus('Error enviando comando'); console.error(e); }
+        setTimeout(updateInfo, 200);
+    }
+    // share toggle handling
+    document.addEventListener('DOMContentLoaded', () => {
+        const toggle = document.getElementById('share-toggle');
+        let clientId = localStorage.getItem('client_id');
+        if (!clientId) { clientId = crypto.getRandomValues(new Uint8Array(6)).join('-'); localStorage.setItem('client_id', clientId); }
+        document.getElementById('client-id').innerText = 'Client ID: ' + clientId;
+        toggle.checked = localStorage.getItem('share_enable') === '1';
+        toggle.addEventListener('change', () => {
+            localStorage.setItem('share_enable', toggle.checked ? '1' : '0');
+            showStatus(toggle.checked ? 'Compartir activado' : 'Compartir desactivado');
+        });
+    });    setInterval(updateInfo, 1000);
     updateInfo();
 </script>
 </body>
